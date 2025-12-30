@@ -2,6 +2,7 @@ import MetaTrader5 as mt5
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
+from datetime import date
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import StandardScaler
 import joblib
@@ -12,12 +13,22 @@ from features import build_features
 
 MODEL_FILE = "model.joblib"
 LAST_TRAIN_FILE = "last_train.txt"
+MAX_TRADES_PER_DAY = 3
+TRADES_FILE = "daily_trades.txt"
 
 # --------------------------------------------------
 # MT5 INIT
 # --------------------------------------------------
 if not mt5.initialize():
     raise RuntimeError("MT5 non inizializzato")
+
+# --------------------------------------------------
+# KILL SWITCH
+# --------------------------------------------------
+STOP_FILE = "STOP.txt"
+
+def kill_switch_active():
+    return os.path.exists(STOP_FILE)
 
 # --------------------------------------------------
 # DATA
@@ -37,6 +48,26 @@ df["target"] = np.where(df["close"].shift(-1) > df["close"], 1, -1)
 features = ["return", "ma_fast", "ma_slow", "volatility", "range"]
 X = df[features]
 y = df["target"]
+
+# --------------------------------------------------
+# DAILY TRADE LIMIT
+# --------------------------------------------------
+def get_daily_trades():
+    if not os.path.exists(TRADES_FILE):
+        return 0, date.today().isoformat()
+
+    count, saved_date = open(TRADES_FILE).read().split(",")
+    return int(count), saved_date
+
+def update_daily_trades():
+    today = date.today().isoformat()
+    count, saved_date = get_daily_trades()
+
+    if saved_date != today:
+        count = 0
+
+    count += 1
+    open(TRADES_FILE, "w").write(f"{count},{today}")
 
 # --------------------------------------------------
 # RETRAIN CHECK
@@ -93,9 +124,40 @@ atr = df["range"].rolling(14).mean().iloc[-1]
 tick = mt5.symbol_info_tick(SYMBOL)
 
 # --------------------------------------------------
+# LOG TRADES
+# --------------------------------------------------
+import csv
+
+LOG_FILE = "trades_log.csv"
+
+def log_trade(time, symbol, action, confidence, volume, price, sl, tp):
+    file_exists = os.path.exists(LOG_FILE)
+    with open(LOG_FILE, mode="a", newline="") as f:
+        writer = csv.writer(f)
+        if not file_exists:
+            writer.writerow([
+                "time", "symbol", "action", "confidence",
+                "volume", "price", "sl", "tp"
+            ])
+        writer.writerow([
+            time, symbol, action, confidence,
+            volume, price, sl, tp
+        ])
+
+# --------------------------------------------------
 # EXECUTION FUNCTIONS
 # --------------------------------------------------
 def open_trade(order_type):
+    count, saved_date = get_daily_trades()
+    today = date.today().isoformat()
+
+    if saved_date != today:
+        count = 0
+
+    if count >= MAX_TRADES_PER_DAY:
+        print("Limite trade giornalieri raggiunto")
+        return
+    
     price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
     sl = price - SL_ATR_MULT * atr if order_type == mt5.ORDER_TYPE_BUY else price + SL_ATR_MULT * atr
     tp = price + SL_ATR_MULT * atr * TP_RR if order_type == mt5.ORDER_TYPE_BUY else price - SL_ATR_MULT * atr * TP_RR
@@ -113,6 +175,20 @@ def open_trade(order_type):
         "comment": "AI adaptive trade"
     }
     mt5.order_send(request)
+    update_daily_trades()
+    result = mt5.order_send(request)
+    if result and result.retcode == mt5.TRADE_RETCODE_DONE:
+        log_trade(
+            time=datetime.now().isoformat(),
+            symbol=SYMBOL,
+            action="BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL",
+            confidence=confidence,
+            volume=LOT,
+            price=price,
+            sl=sl,
+            tp=tp
+        )
+
 
 def close_trade(pos):
     close_type = mt5.ORDER_TYPE_SELL if pos.type == 0 else mt5.ORDER_TYPE_BUY
@@ -130,6 +206,14 @@ def close_trade(pos):
         "comment": "AI close"
     }
     mt5.order_send(request)
+
+# --------------------------------------------------
+# KILL SWITCH CHECK (PRIMA DI TRADARE)
+# --------------------------------------------------
+if kill_switch_active():
+    print("KILL SWITCH ATTIVO - trading bloccato")
+    mt5.shutdown()
+    exit()
 
 # --------------------------------------------------
 # TRADING LOGIC
