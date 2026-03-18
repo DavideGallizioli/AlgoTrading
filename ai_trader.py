@@ -1,3 +1,5 @@
+from tkinter import SE
+
 import MetaTrader5 as mt5
 import pandas as pd
 import numpy as np
@@ -16,11 +18,22 @@ LAST_TRAIN_FILE = "last_train.txt"
 MAX_TRADES_PER_DAY = 3
 TRADES_FILE = "daily_trades.txt"
 
+LOGIN="99674127"
+PASSWORD="5gBhcUCQ"
+SERVER="MetaQuotes-Demo"
+
 # --------------------------------------------------
 # MT5 INIT
 # --------------------------------------------------
-if not mt5.initialize():
-    raise RuntimeError("MT5 non inizializzato")
+
+#if not mt5.initialize():
+#   raise RuntimeError("MT5 non inizializzato")
+
+mt5.initialize(
+    login=LOGIN,
+    password=PASSWORD,
+    server=SERVER
+)
 
 # --------------------------------------------------
 # KILL SWITCH
@@ -231,3 +244,4 @@ else:
         open_trade(mt5.ORDER_TYPE_SELL)
 
 print(f"{datetime.now()} | Signal: {signal} | Confidence: {confidence:.2f}")
+
